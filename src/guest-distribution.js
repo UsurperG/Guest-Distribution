@@ -3,7 +3,7 @@ var GuestDistribution = (function () {
     "use strict";
     var VERSION = "1.0.1", LIMIT = 8, RECENT_TILES = 5, LOOK_AHEAD = 8, OBSERVE_INTERVAL = 2;
     var DELTAS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
-    // 경사 보도의 실제 발밑 높이와 양 끝 연결 높이를 원본 좌표 규칙으로 계산한다.
+    // Calculate slope height under the guest and at each connected edge using the game's coordinate rules.
     function pathHeight(base, slope, x, y) {
         if (slope === null || slope === undefined) return base;
         var values = [31 - (x & 31), y & 31, x & 31, 31 - (y & 31)];
@@ -15,7 +15,7 @@ var GuestDistribution = (function () {
         return direction === ((slope + 2) & 3) ? base : null;
     }
 
-    // 운송 유도 기록만 제한된 크기로 저장하고 일반 승객을 플러그인 성과에 섞지 않는다.
+    // Keep bounded transport guidance records and exclude ordinary passengers from plugin results.
     function createTransportLog(storage, info) {
         if (!storage || typeof storage.get !== "function" || typeof storage.set !== "function") return null;
         var KEY = "guestDistribution.transportUsage", data, session, nextTrip = 0;
@@ -82,7 +82,7 @@ var GuestDistribution = (function () {
             newSession: function () { flush(); startSession("map_changed"); } };
     }
 
-    // 운송 입구를 통과하는 짧은 구간에만 손님 선호를 완화하고 원래 값을 공원에 복구용으로 남긴다.
+    // Relax ride preferences only near the transport entrance and save the original values for recovery.
     function createTransportAccess(gameMap, gameContext, changes) {
         var KEY = "transportPreferences", entries = {}, refs = {}, storage = null, now = 0;
         var relaxed = { minIntensity: 0, maxIntensity: 15, nauseaTolerance: 3 };
@@ -99,7 +99,7 @@ var GuestDistribution = (function () {
                 && ((Math.floor(g.x / 32) === e.from.x && Math.floor(g.y / 32) === e.from.y)
                     || (Math.floor(g.x / 32) === e.target.x && Math.floor(g.y / 32) === e.target.y));
             if ((matches(g, e) || samePlace) && e.values) Object.keys(relaxed).forEach(function (k) {
-                // 다른 기능이 이미 바꾼 값은 덮어쓰지 않고 이 기능이 쓴 값만 복구한다.
+                // Restore only values written by this feature, preserving changes made by other features.
                 if (value(g, k) === relaxed[k] && isFinite(e.values[k])) assign(g, k, e.values[k]);
             });
             delete entries[id]; delete refs[id];
@@ -107,7 +107,7 @@ var GuestDistribution = (function () {
         }
         function restoreAll() { Object.keys(entries).forEach(restore); }
         function load() {
-            // 지도 교체 뒤에는 이전 공원의 손님 번호로 새 공원의 손님을 수정하지 않는다.
+            // After a map change, never use old guest IDs to modify guests in the new park.
             entries = {}; refs = {}; storage = null;
             if (!gameContext || typeof gameContext.getParkStorage !== "function") return;
             try {
@@ -126,7 +126,7 @@ var GuestDistribution = (function () {
             for (var k in relaxed) { if (!isFinite(value(g, k))) return false; values[k] = value(g, k); }
             entries[g.id] = { name: g.name || null, values: values, from: from, target: target,
                 ride: ride, station: station, expires: now + 80 };
-            // 기본 손님 이름은 표시 언어마다 달라질 수 있으므로 공유 복구에는 엔티티 번호를 함께 남긴다.
+            // Default guest names vary by language, so include the entity ID in shared recovery records.
             if (changes) entries[g.id].networkIdentity = g.id;
             refs[g.id] = g;
             try {
@@ -157,7 +157,7 @@ var GuestDistribution = (function () {
             } };
     }
 
-    // 실행 중 제어권만 공유하고 저장되는 표식과 분리하여 손님별 상태가 세이브나 설정 파일에 남지 않게 한다.
+    // Share active ownership only in memory, keeping per-guest state out of saves and settings.
     function createMovementControl(gameContext) {
         var state = { claims: {}, lastTick: -1 }, owner = { held: {}, lost: {} }, localTick = 0;
         var storage = null, sharedHolder = null;
@@ -175,7 +175,7 @@ var GuestDistribution = (function () {
                 if (!holder.runtime) Object.defineProperty(holder, "runtime", {
                     value: { claims: {}, lastTick: -1 }, enumerable: false, configurable: true });
                 if (storage.getAll("guestMovementControl") !== holder) return;
-                // 게임이 공유 저장소 객체를 다시 불러오면 이전 세션의 경로를 해제한 뒤 새 메모리에 연결한다.
+                // If shared storage is reloaded, release routes from the old session before joining the new runtime.
                 if (state !== holder.runtime) {
                     Object.keys(owner.held).forEach(function (id) { remove(id, true); });
                     state = holder.runtime;
@@ -201,7 +201,7 @@ var GuestDistribution = (function () {
             if (current && (current.until <= at || at < current.at)) { remove(id, true); return null; }
             return current;
         }
-        // 낮은 우선순위는 양보하고 기존 소유자에게 상실 기록을 남겨 오래된 경로를 다시 적용하지 못하게 한다.
+        // Lower priorities yield and notify the previous owner so it cannot reapply an obsolete route.
         function claim(id, priority) {
             var current = read(id), at = time();
             if (current && current.owner !== owner && current.priority >= priority) return false;
@@ -214,7 +214,7 @@ var GuestDistribution = (function () {
             var current = state.claims[id];
             if (current && current.owner === owner) remove(id, false);
         }
-        // 게임 틱 기준 두 초간 갱신되지 않으면 해제하며 정상 소유권은 매 틱 메모리에서만 연장한다.
+        // Expire ownership after two seconds of game ticks without renewal; renew active claims in memory each tick.
         function tick(live) {
             localTick++;
             connect();
@@ -232,7 +232,7 @@ var GuestDistribution = (function () {
         connect();
         return { claim: claim, release: release, tick: tick,
             external: function (id) { var current = read(id); return current && current.owner !== owner ? current : null; },
-            // 소유자가 직접 보정한 탐색 유예만 한 틱 동안 식별하여 원본의 새 목표와 혼동하지 않는다.
+            // Identify the owner's own countdown correction for one tick to distinguish it from a new native goal.
             noteCountdown: function (id, from, to) {
                 var current = read(id);
                 if (current && current.owner === owner && to > from)
@@ -249,13 +249,13 @@ var GuestDistribution = (function () {
             } };
     }
 
-    // 원본 목적지와 탐색 깊이는 건드리지 않고 공개된 보도와 시설 정보로 보조 경로만 만든다.
+    // Build auxiliary routes from public path and facility data while preserving native goals and search depth.
     function createGuidance(gameMap, pathAt, audit, access, movement, changes) {
         var now = 0, catalogue = null, fields = {}, fieldOrder = [], fieldCursor = 0;
         var geometry = {}, geometrySize = 0, goals = {}, transfers = {}, watches = {}, scan = null;
         var plans = {}, cooldowns = {}, rideCache = {}, refreshAt = 0, recoveryFields = {}, arrivalAreas = {};
         var inventoryCache = {};
-        // 게임 상품 번호와 소지품 이름을 연결하며 빈 용기와 입장권은 구매 후보에서 제외한다.
+        // Map game product IDs to inventory names, excluding empty containers and admission tickets.
         var shopItems = ["balloon", "toy", "map", "photo1", "umbrella", "drink", "burger", "chips", "ice_cream", "candyfloss",
             "empty_can", "rubbish", "empty_burger_box", "pizza", "voucher", "popcorn", "hot_dog", "tentacle", "hat", "toffee_apple",
             "tshirt", "doughnut", "coffee", "empty_cup", "chicken", "lemonade", "empty_box", "empty_bottle", null, null, null, null,
@@ -280,7 +280,7 @@ var GuestDistribution = (function () {
         }
         function open(r, allowFull) { return r && r.status === "open"
             && !(r.flags & ((1 << 6) | (1 << 7) | (allowFull ? 0 : (1 << 9)) | (1 << 10))); }
-        // 돈을 사용하지 않는 공원에서는 저장된 가격과 소지금을 이용 제한으로 해석하지 않는다.
+        // In parks without money, stored prices and guest cash do not restrict admission.
         function noMoney() { return typeof park !== "undefined" && typeof park.getFlag === "function" && park.getFlag("noMoney"); }
         function fare(r) { return r && (r.type === 45 || noMoney()) ? 0
             : r && r.price && isFinite(r.price[0]) ? Math.max(0, r.price[0]) : Infinity; }
@@ -294,7 +294,7 @@ var GuestDistribution = (function () {
             return r.classification === "ride" && !transport(r) ? "ride" : null;
         }
 
-        // 같은 틱에 같은 손님의 소지품을 가게마다 다시 읽지 않되 다음 틱에는 새 보유 상태를 확인한다.
+        // Reuse a guest's inventory within the current tick and refresh it on the next tick.
         function inventory(g) {
             if (!Object.prototype.hasOwnProperty.call(inventoryCache, g.id)) {
                 var items = g.items, owned = null;
@@ -315,7 +315,7 @@ var GuestDistribution = (function () {
             if (typeof g.hasItem === "function") return g.hasItem({ type: item });
             return true;
         }
-        // 소지품을 읽을 수 없는 환경에서는 물품이 없다고 추측하여 중복 구매로 안내하지 않는다.
+        // If inventory is unavailable, do not assume an item is missing and guide a duplicate purchase.
         function missingItem(g, item) {
             return !ownsItem(g, item);
         }
@@ -325,7 +325,7 @@ var GuestDistribution = (function () {
             for (var i = 0; i < consumables.length; i++) if (ownsItem(g, shopItems[consumables[i]])) return true;
             return false;
         }
-        // 같은 물품을 이미 가진 가게는 건너뛰고 주상품과 부상품 중 실제 살 물품의 가격으로 비교한다.
+        // Skip products already owned and compare the actual purchase price of primary and secondary products.
         function productFare(g, r, kind) {
             if ((kind === "food" || kind === "drink") && carriesFoodOrDrink(g)) return Infinity;
             var object = r.object, best = Infinity;
@@ -359,7 +359,7 @@ var GuestDistribution = (function () {
             if (fare(r) > g.cash) return false;
             if (goal.native) return true;
             if (goal.kind !== "ride") return true;
-            // 원래 게임처럼 행복도로 최소 격렬도를 낮추고 최대 격렬도와 멀미 허용치를 높인다.
+            // Apply the game's happiness adjustments to minimum intensity, maximum intensity, and nausea tolerance.
             var tolerances = [300, 600, 800, 1000], happiness = Math.max(0, Math.min(255, g.happiness || 0));
             var preferences = access ? access.original(g) : g;
             return r.excitement >= 0 && r.intensity >= preferences.minIntensity * 100 - happiness
@@ -367,10 +367,10 @@ var GuestDistribution = (function () {
                 && r.nausea >= 0 && r.nausea <= tolerances[preferences.nauseaTolerance] + happiness;
         }
 
-        // 전체 손님 목록을 재사용하여 승차역별 실제 대기줄 인원을 초당 한 번 공유 집계한다.
+        // Reuse the full guest list to share actual boarding-station queue counts once per second.
         function countQueues(guests) {
             if (!catalogue || !catalogue.ready || now - queueCountAt < 40) return;
-            // 집계할 운송 대기줄이 없으면 전체 손님의 좌표를 추가로 읽지 않는다.
+            // Avoid extra guest coordinate reads when there are no transport queues to count.
             if (!Object.keys(queueOwners).length) { queueCounts = {}; queueCountAt = now; queuesKnown = true; return; }
             if (!guests && typeof gameMap.getAllEntities === "function") guests = gameMap.getAllEntities("guest");
             if (!guests) return;
@@ -402,7 +402,7 @@ var GuestDistribution = (function () {
             return !!nav && !!(nav.permittedEdges & (1 << d));
         }
 
-        // 목적지에서 거꾸로 탐색할 때도 실제 이동 출발 칸의 진입 금지 표지를 확인한다.
+        // During reverse search, check no-entry signs on the tile from which the guest would move.
         function predecessors(p) {
             var k = key(p);
             if (Object.prototype.hasOwnProperty.call(geometry, k)) return geometry[k];
@@ -466,7 +466,7 @@ var GuestDistribution = (function () {
             }
             return found;
         }
-        // 정거장 번호로 순서를 추정하지 않고 실제 선로를 틱마다 나누어 읽는다.
+        // Read the actual track across multiple ticks rather than inferring order from station numbers.
         function scheduleTracks(t) {
             if (t.stops.length === 2) return;
             if (typeof gameMap.getTrackIterator !== "function") { t.failed = true; return; }
@@ -502,7 +502,7 @@ var GuestDistribution = (function () {
                 if (!(job.direction > 0 ? iterator.next() : iterator.previous())) catalogue.tracks.shift();
             }
         }
-        // 순환은 진행 방향만 허용하고 왕복은 양방향 연결이 검증된 하나의 노선만 사용한다.
+        // Allow only the running direction on circuits and verified two-way connections on shuttle routes.
         function publishTransfers(t) {
             if (t.failed) return;
             var stops = t.stops, edges = {};
@@ -536,7 +536,7 @@ var GuestDistribution = (function () {
             for (var i = 0; i < stops.length; i++) {
                 var from = stops[i], portals = t.portals[from] || [], reachable = {}, pending = [from];
                 if (!portals.length) continue;
-                // 선로는 실제 도달 가능 여부만 검증하고 시간 추정치를 선택 점수에 더하지 않는다.
+                // Use track connectivity to verify reachability without adding estimated travel time to the score.
                 while (pending.length) {
                     var at = pending.pop();
                     if (reachable[at]) continue;
@@ -590,7 +590,7 @@ var GuestDistribution = (function () {
             }
         }
 
-        // 시설 목록과 대기줄 입구도 틱마다 나눠 처리하며 한 대기줄의 무한 순환을 제한한다.
+        // Spread facility and queue entrance scans across ticks and bound loops within each queue.
         function catalogueWork() {
             if (!catalogue) catalogue = { rides: gameMap.rides || [], index: 0, tasks: [], tracks: [],
                 transits: [], published: 0, ready: false };
@@ -659,7 +659,7 @@ var GuestDistribution = (function () {
             fields[category] = f; fieldOrder.push(f);
             return f;
         }
-        // 두 개의 가까운 시설 후보와 운송 경유 후보를 공유하고 실패 결과도 다음 갱신까지 재사용한다.
+        // Share two nearby facility candidates and transport alternatives, caching failures until the next refresh.
         function expand(f) {
             if (f.seed < f.seeds.length) {
                 var goal = f.seeds[f.seed], portal = goal.portals[f.portal++];
@@ -675,7 +675,7 @@ var GuestDistribution = (function () {
             var label = pop(f.heap), k = key(label.point), slots = f.labels[k];
             if (!slots) slots = f.labels[k] = [[], []];
             var group = slots[label.via ? 1 : 0];
-            // 대기 인원이 바뀌면 다른 승차역도 비교할 수 있도록 보행 거리 후보를 함께 남긴다.
+            // Retain walking-distance alternatives so other boarding stations can be compared as queues change.
             var peers = label.via ? group.filter(function (l) {
                 return l.via.ride === label.via.ride && l.via.board === label.via.board;
             }) : group;
@@ -685,7 +685,7 @@ var GuestDistribution = (function () {
             var previous = predecessors(label.point);
             for (var i = 0; i < previous.length; i++) push(f.heap, { point: previous[i], goal: label.goal,
                 distance: label.distance + 1, next: label, via: label.via });
-            // 여러 정거장 중 하차 지점을 고르되 운송기구는 한 번만 이용한다.
+            // Choose among multiple alighting stations while allowing only one transport ride per route.
             var hops = !f.walkOnly && !label.via ? transfers[k] || [] : [];
             for (var h = 0; h < hops.length; h++) {
                 var hop = hops[h];
@@ -704,7 +704,7 @@ var GuestDistribution = (function () {
             }
             rideCache = {}; inventoryCache = {}; refreshAt = now + 2400;
         }
-        // 계산용 캐시만 갱신하고 승객 추적과 진행 중 목표는 유지한다.
+        // Refresh calculation caches while preserving passenger tracking and active goals.
         function invalidate(action, rideId) {
             reset(true);
             if (typeof rideId === "number" && /^(ridecreate|ridedemolish)$/.test(action)) {
@@ -712,7 +712,7 @@ var GuestDistribution = (function () {
                     if (nativeSignals[id].ride === rideId) nativeSignals[id].ride = null;
                 });
             }
-            // 입구와 선로 또는 운행 방식이 바뀐 해당 시설의 계획만 중단한다.
+            // Cancel only plans for the ride whose entrance, track, or operating settings changed.
             if (typeof rideId === "number" && /^(ride(create|demolish|entranceexitplace|entranceexitremove|setsetting|setvehicle)|trackplace)$/.test(action)) {
                 Object.keys(plans).forEach(function (id) {
                     var label = plans[id].label;
@@ -733,13 +733,13 @@ var GuestDistribution = (function () {
             if (access && plan.guest !== undefined) access.restore(plan.guest);
             if (!plan.boarded) record(plan, "boarded", { car: occupant.car, station: occupant.station,
                 evidence: "vehicle_manifest_after_plugin_route" });
-            // 운송 선택 점수와 별개로 실제 승객 목록에서 확인되는 동안 추적을 유지한다.
+            // Continue tracking confirmed passengers independently of the transport selection score.
             plan.boarded = true; plan.expires = now + 9600;
         }
-        // 연결이 확인된 원본 목표의 유예와 운송 안내 기록만 갱신한다.
+        // Update countdown support and transport records only after verifying the connection to the native goal.
         function guided(id, changed, g) {
             var plan = plans[id];
-            // 실제 다음 칸의 연결 검사가 통과한 원본 목표 유도에만 탐색 유예를 보완한다.
+            // Extend the native goal countdown only after the next path connection has passed validation.
             if (plan && plan.label.goal.native && g && g.lostCountdown > 0 && g.lostCountdown < 80) {
                 var previousCountdown = g.lostCountdown;
                 var countdown = Math.min(200, Math.max(80, plan.label.distance + 40));
@@ -752,7 +752,7 @@ var GuestDistribution = (function () {
             if (plan.alighted && !plan.continued) { plan.continued = true; record(plan, "continued"); }
         }
 
-        // 관측 중인 운송기구 차량만 나눠 읽고 완성한 승객 목록으로 탑승과 하차를 판별한다.
+        // Scan watched transport vehicles incrementally and use complete manifests to detect boarding and alighting.
         function monitor() {
             if (!scan) {
                 var ids = Object.keys(watches), oldest = null;
@@ -785,7 +785,7 @@ var GuestDistribution = (function () {
             if (scan.index >= scan.queue.length) {
                 var completed = scan.watch;
                 completed.occupants = scan.occupants; completed.invalid = scan.invalid; completed.at = now; scan = null;
-                // 탑승 중 손님 좌표가 지도 밖으로 숨겨져도 차량 승객 목록으로 기록을 유지한다.
+                // Retain passenger tracking through the vehicle manifest even when onboard coordinates are hidden off-map.
                 if (!completed.invalid) Object.keys(completed.occupants).forEach(function (guestId) {
                     var plan = plans[guestId];
                     if (plan && plan.wait && plan.wait.ride === completed.ride && plan.expires >= now) {
@@ -806,7 +806,7 @@ var GuestDistribution = (function () {
                 if (f.done) { if (++idle >= fieldOrder.length) break; continue; }
                 idle = 0; expand(f);
             }
-            // 호출자가 이미 정리 주기를 제한하므로 켜고 끈 뒤 달라진 내부 시계와 중복 비교하지 않는다.
+            // The caller already limits cleanup frequency; do not compare against a separate reset-dependent clock.
             if (live) {
                 Object.keys(plans).forEach(function (id) {
                     if (!live[id] || plans[id].expires < now) drop(id, live[id] ? "tracking_timeout" : "guest_removed");
@@ -816,7 +816,7 @@ var GuestDistribution = (function () {
 
             }
         }
-        // 원본의 실패 생각 생성 구간을 관측하고 공개 대기 중인 생각이 나타날 때까지만 짧게 기다린다.
+        // Observe native pathfinding failure thresholds and briefly wait for the corresponding thought to become visible.
         function nativeHint(g, id, count, state) {
             if (!state) state = nativeSignals[id] = { countdown: count, ride: null, boundary: -1, until: 0, readAt: -8 };
             if (count === 0 || count > state.countdown) { state.ride = null; state.until = 0; state.boundary = -1; }
@@ -824,7 +824,7 @@ var GuestDistribution = (function () {
             if ((count === 59 || count === 29) && state.boundary !== count) {
                 state.boundary = count; state.since = now; state.until = now + 240; state.readAt = now - 8;
             }
-            // 새 생각은 최대 이백이십 틱 동안 API에서 숨겨질 수 있어 여덟 틱 간격으로만 재확인한다.
+            // New thoughts may remain hidden through the API for 220 ticks; poll at eight-tick intervals.
             if (count > 0 && state.until > 0 && state.until >= now && state.readAt + 8 <= now) {
                 state.readAt = now;
                 var thoughts = g.thoughts || [];
@@ -838,7 +838,7 @@ var GuestDistribution = (function () {
             }
             return state;
         }
-        // 같은 시설을 찾는 손님들은 운송 후보까지 포함한 하나의 계산을 공유한다.
+        // Guests seeking the same facility share one route calculation, including transport alternatives.
         function nativeField(id) {
             if (nativeFields[id]) return nativeFields[id];
             if (!catalogue || !catalogue.ready || !goalsByRide[id] || Object.keys(nativeFields).length >= 8) return null;
@@ -862,7 +862,7 @@ var GuestDistribution = (function () {
                     && fare(r) + fare(ride(option.goal.ride)) <= g.cash
                     && isFinite(score(option)) && (!via || score(option) < score(via))) via = option;
             }
-            // 도보 대비 오 퍼센트를 넘게 절약하고 비용 차이가 여덟 단위를 넘으면 운송을 유도한다.
+            // Select transport only when it saves more than five percent and more than eight score units.
             if (via && ((!walk && f.done) || (walk && score(via) + 8 < walk.distance && score(via) < walk.distance * 0.95))) return via;
             return walk;
         }
@@ -883,7 +883,7 @@ var GuestDistribution = (function () {
                 destinationSource: chosen.goal.native ? "fresh_native_cant_find" : "plugin_needs" });
         }
 
-        // 다른 정거장에서도 실제 출구에 연결된 두 칸 이내의 보도인지 확인하고 결과를 공유한다.
+        // Share checks for connected paths within two tiles of the actual exit at any alighting station.
         function nearExit(hop, p) {
             var ids = Object.keys(hop.exits), nearest = null, distance = Infinity;
             for (var i = 0; i < ids.length; i++) {
@@ -914,7 +914,7 @@ var GuestDistribution = (function () {
             }
             return nearest;
         }
-        // 예상 밖 하차도 원래 최종 시설을 유지하며 같은 시설의 복구 탐색을 최대 여덟 개까지 공유한다.
+        // After an unexpected alighting, preserve the final facility and share up to eight recovery searches.
         function recovery(goal, p) {
             var existing = fields[goal.kind], slots = existing && existing.labels[key(p)];
             if (slots) for (var i = 0; i < slots[0].length; i++)
@@ -930,8 +930,8 @@ var GuestDistribution = (function () {
             return labels && labels[0].length ? { label: labels[0][0] } : { pending: !f.done };
         }
 
-        // 확인된 원본 목표를 우선하고 자동 선택과 운송 경유를 함께 비교한다.
-        // 좌표와 보도를 읽기 전에 원본 목표 변경과 안내 종료만 확인한다.
+        // Prioritize confirmed native goals while comparing automatic destinations and transport routes.
+        // Check native goal changes and guidance termination before reading coordinates or paths.
         function inspect(g, allowChoice, ownershipChecked, id) {
             if (typeof gameMap.getRide !== "function") return null;
             if (id === undefined) id = g.id;
@@ -939,14 +939,14 @@ var GuestDistribution = (function () {
                 if (plans[id]) drop(id, "movement_control_yielded");
                 delete cooldowns[id]; return { hold: true };
             }
-            // 같은 확인 안에서는 손님 번호와 상태를 한 번 읽어 네이티브 속성 조회를 줄인다.
+            // Read the guest ID and state once per inspection to reduce native property access.
             var plan = plans[id], count = g.lostCountdown;
-            // 목적지도 진행 중 안내도 없는 손님은 수동 관측 단계에서 즉시 반환하고 이동 선택 시에만 계산한다.
+            // Without a goal or active plan, return early during passive observation and calculate only on movement choice.
             if (!allowChoice && !plan && count === 0) {
                 delete nativeSignals[id]; return null;
             }
             var previous = nativeSignals[id];
-            // 미확인 목표가 그대로이면 상세 상태를 생략하되 새 단서의 생성 구간과 예정된 생각 조회는 놓치지 않는다.
+            // Skip unchanged unconfirmed goals without missing new clue thresholds or scheduled thought reads.
             if (!allowChoice && !plan && previous && previous.ride === null && previous.countdown === count
                 && ((count !== 59 && count !== 29) || previous.boundary === count)
                 && !(previous.until > 0 && previous.until >= now && previous.readAt + 8 <= now)) return null;
@@ -957,7 +957,7 @@ var GuestDistribution = (function () {
                 if (plan) drop(id, plan.expires < now ? "tracking_timeout" : "guest_leaving");
                 return null;
             }
-            // 원본이 새 목표를 정했거나 확인된 목표와 보조 목표가 다르면 이전 유도를 즉시 양보한다.
+            // Yield the old plan immediately when the native goal changes or conflicts with the auxiliary goal.
             var conflict = plan && (hint.ride !== null ? plan.label.goal.ride !== hint.ride
                 : count > 0 && !plan.label.goal.native);
             if (conflict && !plan.wait) {
@@ -986,7 +986,7 @@ var GuestDistribution = (function () {
                     if (access) access.restore(g.id);
                 }
                 if (plan.boarded && !w.occupants[g.id] && w.at > plan.waitAt && pathAt(p.x, p.y, p.z, false)) {
-                    // 승객 목록 갱신 사이에 출구에서 두 칸 이내로 걸었을 때도 같은 보행 경로에서 재개한다.
+                    // Resume on the same walking route if the guest moves within two exit tiles between manifest updates.
                     var resumeLabel = plan.label.next;
                     for (var n = 0; n < 2 && resumeLabel && !same(p, resumeLabel.point); n++) resumeLabel = resumeLabel.next;
                     var actualExit = nearExit(hop, p);
@@ -1002,7 +1002,7 @@ var GuestDistribution = (function () {
                     if (!plan.boarded && !plan.enteredQueue && (ride(hop.ride).flags & (1 << 9))) plan.queueRetry = true;
                     if (!plan.boarded && pathAt(p.x, p.y, p.z, false)) {
                         if (!same(p, plan.label.point)) {
-                            // 만석으로 입구에서 물러난 손님은 같은 승차장으로 돌아가는 보행 탐색만 공유한다.
+                            // After a full-ride rejection, share only the walking search back to the same boarding station.
                             if (plan.queueRetry) {
                                 var boardingGoal = { ride: hop.ride, station: hop.board, kind: "transport_entry",
                                     portals: [{ point: plan.label.point, distance: 0 }] };
@@ -1032,7 +1032,7 @@ var GuestDistribution = (function () {
                 else if (result.pending) return { hold: true };
                 else { drop(g.id, "recovery_failed"); return null; }
             }
-            // 접근 보도에서 멈춘 손님도 다음 방향 선택을 기다리지 않고 완료하여 이전 경로를 다시 적용하지 않는다.
+            // Complete guidance for guests stopped on the approach path without waiting for another direction choice.
             if (!allowChoice && plan && !plan.label.board && g.animation === "walking") {
                 var end = plan.label;
                 if (end.next && same(p, end.next.point)) end = end.next;
@@ -1053,17 +1053,17 @@ var GuestDistribution = (function () {
             if (!plan && (!cooldowns[g.id] || cooldowns[g.id] <= now)) {
                 var chosen = choose(g, p, hint.ride);
                 if (chosen) {
-                    // 진행 중 운송 경유는 승차와 하차 처리가 끝날 때까지 일반 보행 전환보다 우선한다.
+                    // Keep an active transport transfer ahead of ordinary walking until boarding and alighting are handled.
                     if (movement && !movement.claim(g.id, chosen.via ? 3 : 1)) return { hold: true };
                     plan = plans[g.id] = { label: chosen, guest: g.id, expires: now + 9600 };
                     recordSelection(plan, g, p);
                 }
             }
-            // 공유 계산이 진행 중이면 같은 칸에서 다시 받을 기회를 남기고 완료된 실패는 재계산하지 않는다.
+            // Retry pending shared searches from the same tile without recalculating completed failures.
             if (!plan) return (!cooldowns[g.id] || cooldowns[g.id] <= now) && pending(g, hint.ride)
                 ? { hold: true, pending: true } : null;
             var label = plan.label;
-            // 승차장에 넘기기 전에는 변경된 요금을 다시 확인하며 입장 이후의 요금 판정은 원래 게임에 맡긴다.
+            // Recheck fares before handing over to the station; the game controls payment after admission.
             if (label.via && !plan.alighted && !plan.wait) {
                 var transportRide = ride(label.via.ride);
                 if (!open(transportRide, true) || fare(transportRide) + fare(ride(label.goal.ride)) > g.cash) {
@@ -1100,7 +1100,7 @@ var GuestDistribution = (function () {
             return { point: label.next.point };
         }
 
-        // 안내 중이거나 원본 목적지 신호를 추적하는 손님은 전체 순회 사이에도 현재 엔티티를 개별 확인한다.
+        // Check active guidance and tracked native goal signals between full population observations.
         function observeUrgent(observer, recentGuests) {
             if (typeof gameMap.getEntity !== "function") return;
             var ids = {};
@@ -1110,7 +1110,7 @@ var GuestDistribution = (function () {
             });
             Object.keys(ids).forEach(function (id) {
                 var number = Number(id), signal = nativeSignals[id];
-                // 진행 중 안내는 새로 조회하고 미확인 목표만 직전 틱의 살아 있는 손님 참조를 재사용한다.
+                // Fetch active plans afresh; only unconfirmed goals may reuse a live guest reference from the previous tick.
                 var cached = recentGuests && !plans[id] && signal && signal.ride === null && recentGuests[id];
                 var g = cached || gameMap.getEntity(number);
                 if (cached && g.id !== number) return;
@@ -1139,7 +1139,7 @@ var GuestDistribution = (function () {
         var enabled = true, clock = 0, nextObservationAt = 0, records = {}, suspended = {}, mapSize = gameMap.size;
         var recentGuests = {}, referencesAt = -1;
         var movement = createMovementControl(gameContext);
-        // 버전 번호 대신 실제 보도 탐색 기능 유무로 이동 보정 가능 여부를 판단한다.
+        // Detect actual path navigation capabilities instead of gating movement corrections by version number.
         var navigationAvailable = typeof gameMap.getPathNavigator === "function";
         var transportLog = createTransportLog(gameContext.sharedStorage, function () {
             return { name: typeof park !== "undefined" ? park.name : "Unknown park",
@@ -1153,7 +1153,7 @@ var GuestDistribution = (function () {
         function key(x, y, z) { return x + ":" + y + ":" + z; }
         function valid(x, y) { return x > 0 && y > 0 && x < mapSize.x - 1 && y < mapSize.y - 1; }
 
-        // 최근 방문 칸은 높이를 포함한 숫자로 저장하고 고정 길이 배열을 재사용한다.
+        // Store recent tiles as height-aware numeric keys in a reusable fixed-size array.
         function tileKey(x, y, z) { return (z * mapSize.y + y) * mapSize.x + x; }
         function remember(r) {
             r.recent[r.nextRecent] = tileKey(r.x, r.y, r.z);
@@ -1166,7 +1166,7 @@ var GuestDistribution = (function () {
             return false;
         }
 
-        // 한 관측 틱 안에서만 보도 정보를 공유하며 게임 요소 참조는 다음 틱으로 넘기지 않는다.
+        // Share path snapshots only within one observation tick; do not retain element references into the next tick.
         function pathElements(x, y) {
             var k = x + ":" + y;
             if (pathBatch && pathBatch[k]) return pathBatch[k];
@@ -1192,7 +1192,7 @@ var GuestDistribution = (function () {
             return elements;
         }
 
-        // 일반 부착물은 허용하고 피크닉 좌석의 숨긴 보도와 겹친 보도 및 테이블 장식물은 제외한다.
+        // Allow ordinary additions while excluding hidden picnic seat paths, overlapping paths, and table scenery.
         function plainPath(x, y, z, allowQueue) {
             if (!valid(x, y)) return null;
             var elements = pathElements(x, y), path = null, index = -1, pathCount = 0;
@@ -1211,7 +1211,7 @@ var GuestDistribution = (function () {
             return { path: path, index: index };
         }
 
-        // 높이가 확실히 분리된 층과 경사는 유도에 포함하고 같은 높이의 숨긴 좌석 및 겹친 보도는 제외한다.
+        // Include slopes and clearly separated floors while excluding hidden seats and overlapping paths at the same height.
         function guidedPath(x, y, z, allowQueue) {
             if (!valid(x, y)) return null;
             var elements = pathElements(x, y), path = null, index = -1;
@@ -1236,7 +1236,7 @@ var GuestDistribution = (function () {
             }
             return { path: path, index: index };
         }
-        // 한 보도 안에서 변하는 발밑 높이는 캐시로 정규화하여 경사를 층 이동이나 순간 이동으로 오인하지 않는다.
+        // Normalize changing foot height on a slope so it is not mistaken for a floor change or teleport.
         function locate(x, y, z, previous) {
             var tx = Math.floor(x / 32), ty = Math.floor(y / 32);
             if (previous && previous.x === tx && previous.y === ty && previous.generation === pathGeneration
@@ -1253,14 +1253,14 @@ var GuestDistribution = (function () {
             return result;
         }
 
-        // 넓은 보도 표시로 방향을 제외하지 않고 통행 가능한 삼거리와 사거리를 판별한다.
+        // Identify traversable three-way and four-way junctions without excluding directions marked as wide paths.
         function junctionSize(nav) {
             var edges = nav ? nav.permittedEdges & 15 : 0, count = 0;
             for (var d = 0; d < 4; d++) if (edges & (1 << d)) count++;
             return count >= 3 ? count : 0;
         }
 
-        // 보도 탐색에 나오지 않는 시설 입구와 출구는 막다른 길로 단정하지 않는다.
+        // Facility entrances and exits absent from path navigation do not necessarily indicate a dead end.
         function hasFacilityExit(x, y, z, edges) {
             for (var d = 0; d < 4; d++) {
                 if (!(edges & (1 << d))) continue;
@@ -1275,7 +1275,7 @@ var GuestDistribution = (function () {
             return false;
         }
 
-        // 넓은 보도도 포함하여 최대 여덟 칸의 단일 통로만 탐색하고 확실한 막다른 길과 되돌아오는 고리를 찾는다.
+        // Look ahead up to eight tiles along a single corridor, including wide paths, to detect definite dead ends and loops.
         function routeIsDeadEnd(x, y, z, direction) {
             var seen = [tileKey(x, y, z)];
             x += DELTAS[direction][0]; y += DELTAS[direction][1];
@@ -1294,7 +1294,7 @@ var GuestDistribution = (function () {
                 for (var i = 0; i < connected.length; i++) {
                     var n = connected[i], d = n.direction;
                     if (d === null || !(edges & (1 << d)) || (connectedEdges & (1 << d))) continue;
-                    // 경사와 대기줄은 원래 게임에 맡기고 깊이 제한이나 갈림길에서는 탐색을 끝낸다.
+                    // Leave slopes and queues to native routing; stop the lookahead at a junction or the depth limit.
                     if (n.isSloped || n.isQueue || n.position.z !== z) return false;
                     connectedEdges |= 1 << d;
                     next = n; exits++;
@@ -1328,7 +1328,7 @@ var GuestDistribution = (function () {
                         var deadEnds = 0;
                         for (var d = 0; d < 4; d++)
                             if (paths[d] && routeIsDeadEnd(x, y, z, d)) deadEnds |= 1 << d;
-                        // 손님별로 재탐색하지 않고 같은 갈림길의 성공과 실패 결과를 함께 보관한다.
+                        // Cache successful and failed lookaheads per junction instead of searching again for every guest.
                         value = { paths: paths, count: count, availableEdges: (nav.permittedEdges & 15) & ~deadEnds };
                     }
                 }
@@ -1341,11 +1341,11 @@ var GuestDistribution = (function () {
             return value;
         }
 
-        // 실제로 방향을 바꾸기 직전에 현재 칸과 이동할 칸의 연결을 다시 확인한다.
+        // Revalidate the connection between the current and next tiles immediately before redirecting.
         function canRedirect(x, y, z, direction, target, guided, admission) {
             var current = guided ? guidedPath(x, y, z) : plainPath(x, y, z);
             var next = guided ? guidedPath(target.x, target.y, target.z, !!admission) : plainPath(target.x, target.y, z);
-            // 운송 입구 한 칸만 대기줄 또는 해당 정거장 입구로 허용하고 다른 대기줄은 건드리지 않는다.
+            // Allow only the boarding entrance step into its queue or station entrance; leave other queues untouched.
             if (admission && current) {
                 var gate = gameMap.getPathNavigator({ x: x * 32, y: y * 32 }, current.index,
                     { respectBanners: true, includeWidePaths: true, includeQueues: true });
@@ -1381,7 +1381,7 @@ var GuestDistribution = (function () {
             return found && (guided || (edges & 15) === (nav.permittedEdges & 15));
         }
 
-        // 방향 보정은 현재 보행 폭을 보존하며 좌표나 시설의 원본 목표는 변경하지 않는다.
+        // Preserve the guest's walking lane when redirecting without changing position or the native facility goal.
         function redirect(g, tx, ty, chosen, proposed, target) {
             var dst = g.destination, destinationX = target.x * 32 + 16, destinationY = target.y * 32 + 16;
             var offset = (proposed & 1) ? dst.y - (ty + DELTAS[proposed][1]) * 32 - 16
@@ -1399,7 +1399,7 @@ var GuestDistribution = (function () {
             else { g.direction = chosen; g.destination = destination; }
         }
 
-        // 같은 틱의 동일 타일 조회는 재사용하며 직원과 다른 높이의 손님은 세지 않는다.
+        // Share tile counts within the same tick, excluding staff and guests at other heights.
         function count(target) {
             var k = key(target.x, target.y, target.z);
             if (Object.prototype.hasOwnProperty.call(crowds, k)) return crowds[k];
@@ -1412,7 +1412,7 @@ var GuestDistribution = (function () {
             return total;
         }
 
-        // 외부 안내 중에는 혼잡 분산까지 멈추고 제어권 반환 뒤 현재 위치에서 새로 판단한다.
+        // Suspend crowd steering during external guidance and reassess the current position when control returns.
         function mayObserve(id) {
             var lost = movement.takeLost(id), external = movement.external(id);
             if (lost || external) {
@@ -1426,7 +1426,7 @@ var GuestDistribution = (function () {
             if (referencesAt === clock) recentGuests[id] = g;
             if (mayObserve(id)) observePosition(g, undefined, id);
         }
-        // 미확인 원본 목표는 신호만 읽고 확인된 안내와 승하차에 필요한 위치 관측은 기존 주기를 유지한다.
+        // Read only signals for unconfirmed goals; preserve positional checks for confirmed routes and transport transitions.
         function observeUrgentGuest(g) {
             if (!enabled || !navigationAvailable || !g || g.type !== "guest") return;
             var id = g.id;
@@ -1434,16 +1434,16 @@ var GuestDistribution = (function () {
             var state = guidance.inspect(g, false, true, id);
             if (state && (state.plan || state.resumed || (state.hint && state.hint.ride !== null))) observePosition(g, state, id);
         }
-        // 실제 한 칸 이동으로 진입 방향을 구하고 순간 이동이나 층 변경이면 방문 기록을 초기화한다.
+        // Infer entry direction from a one-tile move and reset history after teleportation or a floor change.
         function observePosition(g, state, id) {
             if (state && state.hold) return;
             var x = g.x, y = g.y, z = g.z, tx = Math.floor(x / 32), ty = Math.floor(y / 32);
             if (!valid(tx, ty)) { delete records[id]; return; }
-            // 새 관측에서는 유효한 보도 위치의 손님만 추적하여 차량 안의 숨긴 좌표까지 추적 대상을 넓히지 않는다.
+            // Start tracking only from valid path positions, avoiding new subscriptions for hidden onboard coordinates.
             if (state === undefined) state = guidance.inspect(g, false, true, id);
             if (state && state.hold) return;
             var r = records[id];
-            // 처리한 같은 칸은 안내 재개나 승하차가 없는 경우 즉시 반환하며 경사 높이와 구조 변경은 확인한다.
+            // Return early on an already handled tile unless guidance resumes, while checking slope height and geometry changes.
             if (r && r.handled && !suspended[id] && !(state && (state.plan || state.resumed))
                 && r.x === tx && r.y === ty && r.generation === pathGeneration
                 && Math.abs(z - pathHeight(r.z, r.slope, x, y)) <= 2) return;
@@ -1470,14 +1470,14 @@ var GuestDistribution = (function () {
             r.slope = location.slope; r.generation = pathGeneration;
             if (suspended[id]) { r.handled = false; delete suspended[id]; }
             var point = { x: tx, y: ty, z: z, slope: location.slope };
-            // 대기줄과 차량에 있을 때는 이동을 수정하지 않고 탑승 여부만 추적한다.
+            // Do not redirect guests in queues or vehicles; only track their boarding state.
             var waiting = guidance.step(g, point, false, state);
             if (waiting && waiting.hold) return;
             if (waiting && waiting.resume) r.handled = false;
             if (r.handled || (!(waiting && waiting.admission)
                 && (Math.abs(x - tx * 32 - 16) > 8 || Math.abs(y - ty * 32 - 16) > 8))) return;
 
-            // 목적지 유도는 카운트다운을 제한하지 않고 퇴장과 고정 상태만 제외한다.
+            // Destination guidance accepts any countdown and excludes only leaving or frozen guests.
             if (!g.isInPark || g.animation !== "walking" || g.getFlag("leavingPark")
                 || g.getFlag("positionFrozen") || g.getFlag("animationFrozen")) return;
             var dst = g.destination, dx = Math.floor(dst.x / 32) - tx, dy = Math.floor(dst.y / 32) - ty;
@@ -1499,19 +1499,19 @@ var GuestDistribution = (function () {
                 }
                 guidance.drop(g.id, "next_tile_unavailable");
             }
-            // 목적지 유도가 없는 혼잡 분산에만 기존 영 카운트다운 조건을 적용한다.
+            // Apply the zero-countdown filter only to crowd distribution without destination guidance.
             if (g.lostCountdown !== 0) return;
             var junction = site(tx, ty, z), reverse = (forward + 2) & 3;
 
-            // 직진이 막힌 삼거리와 막다른 길의 회전 및 되돌아가기는 게임에 맡긴다.
+            // Leave turns and reversals to the game when the forward route is blocked or the path ends.
             if (!junction || !junction.paths[forward] || !junction.paths[reverse]) return;
             var availableEdges = junction.availableEdges & ~(1 << reverse);
-            // 모든 길이 막혔다면 원래 게임의 이동을 유지하여 되돌아갈 수 있게 한다.
+            // If every route is blocked, preserve native movement so the guest can turn back.
             if (!availableEdges) return;
             var forwardBlocked = !(availableEdges & (1 << forward));
             var forwardCount = forwardBlocked ? 0 : count(junction.paths[forward]), chosen = forward;
 
-            // 막다른 직진은 인원과 확률보다 먼저 피하고 일반 통로의 기존 인원 및 확률 기준은 유지한다.
+            // Avoid a definite forward dead end before crowd and chance checks; retain ordinary corridor thresholds.
             if (forwardBlocked || (forwardCount > LIMIT && gameContext.getRandom(0, 10) < (junction.count === 3 ? 5 : 3))) {
                 var candidates = [], amounts = [null, null, null, null];
                 for (var direction = 0; direction < 4; direction++) {
@@ -1519,7 +1519,7 @@ var GuestDistribution = (function () {
                     candidates.push(direction);
                     amounts[direction] = direction === forward ? forwardCount : count(junction.paths[direction]);
                 }
-                // 최근 다섯 칸을 우선 피하되 모든 후보가 재방문이면 통행을 허용한다.
+                // Prefer tiles outside the five recent visits, but allow revisits when every candidate has been visited.
                 var unvisited = [];
                 for (var i = 0; i < candidates.length; i++)
                     if (!wasVisited(r, junction.paths[candidates[i]])) unvisited.push(candidates[i]);
@@ -1572,11 +1572,11 @@ var GuestDistribution = (function () {
             enabled = !!value; reset("toggle_changed", "toggle");
             if (transportLog) transportLog.enabled(enabled);
         }
-        // 가격과 이름 및 색상 변경은 보도 연결을 바꾸지 않으므로 전체 초기화 조건에서 제외한다.
+        // Price, name, and color changes do not alter path connectivity and do not trigger a full reset.
         function handleAction(e) {
             if (!e || (e.result && e.result.error)) return;
             var action = e.action, args = e.args || {};
-            // 반투명 미리보기는 실제 보도 연결을 바꾸지 않으므로 보행 경로 캐시를 유지한다.
+            // Ghost previews do not change committed path connectivity, so preserve walking route caches.
             if (args.flags & 64) return;
             if (action === "pausetoggle" || action === "loadorquit") { flush(); return; }
             if (action === "mapchangesize") { reset("map_resized", action); return; }
@@ -1587,13 +1587,13 @@ var GuestDistribution = (function () {
             }
         }
 
-        // 일반 손님은 두 틱마다 전원 관측하고 제어권 및 공유 탐색과 복구 시계는 매 틱 유지한다.
+        // Observe all ordinary guests every two ticks while ownership, shared searches, and recovery clocks advance each tick.
         function tick(elapsed) {
             var previousClock = clock;
             clock += typeof elapsed === "number" && elapsed > 0 ? elapsed : 1;
             crowds = {};
             if (!enabled || !navigationAvailable) { if (transportLog) transportLog.tick(); return; }
-            // 지도 크기는 손님마다 다시 생성하지 않고 틱당 한 번 갱신한다.
+            // Refresh map dimensions once per tick rather than creating a new value for each guest.
             mapSize = gameMap.size;
             var cleanup = Math.floor((clock - 1) / 40) !== Math.floor((previousClock - 1) / 40);
             var full = clock >= nextObservationAt || cleanup;
@@ -1608,7 +1608,7 @@ var GuestDistribution = (function () {
                 Object.keys(records).forEach(function (id) { if (!live[id]) delete records[id]; });
                 Object.keys(suspended).forEach(function (id) { if (!live[id]) delete suspended[id]; });
             }
-            // 공유 범위는 이 호출 안으로 한정하여 다른 틱의 차량 통행이나 보도 편집을 가리지 않는다.
+            // Limit shared snapshots to this call so traffic changes and path edits remain visible on later ticks.
             pathBatch = {};
             var completed = false;
             try {
@@ -1620,7 +1620,7 @@ var GuestDistribution = (function () {
                 completed = true;
             } finally {
                 pathBatch = null;
-                // 다음 틱 한 번만 빌려 쓰고 지도 교체나 중단 이후에 참조를 이어 쓰지 않는다.
+                // Reuse references only once on the next tick; discard them after map changes or interrupted processing.
                 if (!full || !completed) { recentGuests = {}; referencesAt = -1; }
             }
             if (transportLog) transportLog.tick();
@@ -1631,7 +1631,7 @@ var GuestDistribution = (function () {
             isEnabled: function () { return enabled; } };
     }
 
-    // 서버만 보조 경로를 계산하고 실제 변경은 공유 액션에서 수행한다. 참가자는 경로 캐시를 복제하지 않는다.
+    // Only the server plans auxiliary routes; shared actions apply changes, and clients do not duplicate route caches.
     function createMultiplayer(gameMap, gameContext, net, onSetting, makeController) {
         var APPLY = "guest-distribution-apply", SETTING = "guest-distribution-setting", KEY = "multiplayerV1";
         var PREFS = "transportPreferences", MAX_BATCH = 128, MAX_AGE = 8;
@@ -1676,7 +1676,7 @@ var GuestDistribution = (function () {
             }
             return true;
         }
-        // 적용을 기다리는 값을 읽을 수 있어야 같은 틱의 선호 완화와 복구가 서로 뒤집히지 않는다.
+        // Expose pending values so preference relaxation and restoration do not undo each other within the same tick.
         function effective(g, k) {
             var row = staged[g.id];
             if (row && own(row.values, k)) return row.values[k];
@@ -1696,7 +1696,7 @@ var GuestDistribution = (function () {
             if (planner || net.mode !== "server") return;
             virtualPrefs = copy(store().get(PREFS, { schema: 1, guests: {} }));
             if (!virtualPrefs || virtualPrefs.schema !== 1 || !virtualPrefs.guests) virtualPrefs = { schema: 1, guests: {} };
-            // 서버 전용 난수는 게임의 공유 난수 상태를 소비하지 않는다. 결정 결과만 액션으로 보낸다.
+            // Server-only randomness does not consume the game's shared random state; send only the chosen outcome.
             var adapter = { sharedStorage: gameContext.sharedStorage, getRandom: function (min, max) {
                 seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
                 return min + Math.floor((seed >>> 0) / 4294967296 * (max - min));
@@ -1712,7 +1712,7 @@ var GuestDistribution = (function () {
             if (planner) planner.releaseMovement();
             planner = null; staged = {}; pending = null; virtualPrefs = null; lastTick = null;
         }
-        // 손님 수를 검사하는 횟수는 제한하지 않는다. 변경된 손님만 묶고 한 번에 대기하는 전송은 하나로 제한한다.
+        // Do not cap guest inspection counts; batch only changed guests and allow one pending transmission at a time.
         function publish() {
             if (net.mode !== "server" || pending || !planner) return;
             var actual = store().get(PREFS, { schema: 1, guests: {} }), desired = virtualPrefs.guests || {}, prefs = {};
@@ -1735,7 +1735,7 @@ var GuestDistribution = (function () {
             var waiting = pending = { byId: byId };
             gameContext.executeAction(APPLY, packet, function () { if (pending === waiting) pending = null; });
         }
-        // 대기 중 손님이 이동하거나 다른 행동을 시작했으면 오래된 이동 명령은 버린다. 선호 복구는 따로 보장한다.
+        // Discard stale movement commands after a guest moves or changes activity, while still ensuring preference recovery.
         function applyRow(row, fresh, enabled, preferences) {
             var g = gameMap.getEntity(row.id), values = row.values;
             if (g && g.type === "guest") {
@@ -1750,7 +1750,7 @@ var GuestDistribution = (function () {
                     g.lostCountdown = values.lostCountdown;
                 Object.keys(relaxed).forEach(function (k) {
                     if (!own(values, k) || g[k] !== row.before[k]) return;
-                    // 원래 값으로 되돌리는 경우에는 이동과 일시 정지 및 전원 상태와 관계없이 복구한다.
+                    // Restore original preferences regardless of movement, pause state, or whether the plugin is enabled.
                     if (values[k] !== relaxed[k] || (fresh && enabled && sameTile)) g[k] = values[k];
                 });
             }
@@ -1776,7 +1776,7 @@ var GuestDistribution = (function () {
             return { cost: 0 };
         }, function (e) {
             var s = state(), a = e.args;
-            // 전원을 바꾸거나 이미 처리한 패킷은 재적용하지 않는다. 중도 접속도 공원에 저장된 처리 번호를 이어 쓴다.
+            // Reject obsolete epochs and processed packets; late joiners continue from the serial stored in the park.
             if (a.epoch !== s.epoch || a.serial !== s.serial + 1) return { cost: 0 };
             var preferences = store().get(PREFS, { schema: 1, guests: {} });
             if (!preferences || preferences.schema !== 1 || !preferences.guests) preferences = { schema: 1, guests: {} };
@@ -1819,7 +1819,7 @@ var GuestDistribution = (function () {
 
     function main() {
 
-        // 이전 버전의 이 플러그인 진단 기록만 한 번 지우며 다른 플러그인의 저장값은 보존한다.
+        // Remove this plugin's legacy diagnostics once while preserving other plugins' stored data.
         try {
             if (context.sharedStorage.has("guestCrowdRouting.diagnostics"))
                 context.sharedStorage.set("guestCrowdRouting.diagnostics", undefined);
@@ -1827,7 +1827,7 @@ var GuestDistribution = (function () {
 
         var net = typeof network !== "undefined" ? network : { mode: "none" }, controller = null, mode = null;
         var shared = createMultiplayer(map, context, net, function (enabled) { if (controller) controller.setEnabled(enabled); });
-        // 서버 시작과 접속 전환 때 기존 제어권만 해제하며 읽기 전용 콜백에서는 손님을 직접 수정하지 않는다.
+        // Release existing ownership on server startup and connection transitions without mutating guests in read-only callbacks.
         function current() {
             if (mode === net.mode) return;
             if (controller) controller.releaseMovement();
@@ -1839,10 +1839,10 @@ var GuestDistribution = (function () {
         context.subscribe("action.execute", function (e) { current(); if (controller) controller.handleAction(e); else shared.handleAction(e); });
         context.subscribe("map.change", function () { shared.stop(); if (controller) controller.changeMap(); });
         context.subscribe("map.save", function () { if (controller) controller.flush(); else shared.flush(); });
-        // 일시 정지 중 생긴 선호 복구도 서버의 공유 액션으로 처리한다. 타이머에서 경로 계산은 하지 않는다.
+        // Apply preference recovery through shared server actions while paused; the timer does not calculate routes.
         context.setInterval(function () { current(); if (!controller) shared.publish(); }, 100);
 
-        // 기존 보행 분산과 목적지 및 운송 경유 기능의 전원만 독립적으로 제어한다.
+        // Provide one independent switch for crowd distribution, destination guidance, and transport transfers.
         if (typeof ui !== "undefined") ui.registerMenuItem("Guest Distribution", function () {
             var existing = ui.getWindow("guest-distribution");
             if (existing) { existing.bringToFront(); return; }
